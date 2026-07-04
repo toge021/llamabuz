@@ -8,32 +8,61 @@ const helmet           = require("helmet");
 const morgan           = require("morgan");
 const rateLimit        = require("express-rate-limit");
 const { v4: uuidv4 }   = require("uuid");
-require("dotenv").config();
 
-// Configuration
-const PORT                = process.env.PORT               || 3000;
-const SUPABASE_URL         = process.env.SUPABASE_URL;
-const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY;
-const ADMIN_SECRET         = process.env.ADMIN_SECRET;
-const VOTE_PRICE_FCFA      = parseInt(process.env.VOTE_PRICE_FCFA || "100", 10);
-const BASE_URL             = process.env.BASE_URL           || `http://localhost:${PORT}`;
-const NODE_ENV             = process.env.NODE_ENV           || "development";
-const CORS_ORIGINS         = process.env.CORS_ORIGINS
-  ? process.env.CORS_ORIGINS.split(",").map(s => s.trim())
-  : ["*"];
+// =====================================================
+//  CONFIGURATION DIRECTE 
+// =====================================================
+const CONFIG = {
+  // Serveur
+  PORT: 3005,
+  NODE_ENV: "development",
+  BASE_URL: "https://llamabuz.site",
 
-// SingPay
-const SINGPAY_BASE_URL    = process.env.SINGPAY_BASE_URL  || "https://gateway.singpay.ga/v1";
-// Wallet IDs
-const SINGPAY_PORTEFEUILLE = process.env.SINGPAY_PORTEFEUILLE;
-const SINGPAY_DISBURSEMENT = process.env.SINGPAY_DISBURSEMENT || null;
+  // Supabase
+  SUPABASE_URL: "https://gdgaszaheepdphdjblvi.supabase.co",
+  SUPABASE_SERVICE_KEY: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImdkZ2FzemFoZWVwZHBoZGpibHZpIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODIwNzU3NDAsImV4cCI6MjA5NzY1MTc0MH0.XPs-5hTb0rOCgBCFKy3TVdiqFBozX2VfKHHlv7UeANE",
 
-// Validation des variables d'environnement ─
+  // Admin
+  ADMIN_SECRET: "5aKVH9Vlq3j0xMAAI9Mh2b3p3pUMcg0UCXUsWv1GNuH",
+
+  // CORS
+  CORS_ORIGINS: ["*"],
+
+  // Vote
+  VOTE_PRICE_FCFA: 100,
+
+  // Fournisseur de paiement
+  PAYMENT_API_BASE: "https://pay.togehost.online",
+
+  // Authentification Google OAuth
+  GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID || ""
+};
+
+// =====================================================
+//  APPLICATION DES VARIABLES
+// =====================================================
+const PORT                = CONFIG.PORT;
+const SUPABASE_URL         = CONFIG.SUPABASE_URL;
+const SUPABASE_SERVICE_KEY = CONFIG.SUPABASE_SERVICE_KEY;
+const ADMIN_SECRET         = CONFIG.ADMIN_SECRET;
+const VOTE_PRICE_FCFA      = CONFIG.VOTE_PRICE_FCFA;
+const BASE_URL             = CONFIG.BASE_URL;
+const NODE_ENV             = CONFIG.NODE_ENV;
+const CORS_ORIGINS         = CONFIG.CORS_ORIGINS;
+
+// Fournisseur de paiement
+const PAYMENT_API_BASE     = CONFIG.PAYMENT_API_BASE;
+const GOOGLE_CLIENT_ID     = CONFIG.GOOGLE_CLIENT_ID;
+
+// =====================================================
+//  VALIDATION DES VARIABLES
+// =====================================================
 const MISSING = [];
 if (!SUPABASE_URL)          MISSING.push("SUPABASE_URL");
 if (!SUPABASE_SERVICE_KEY)  MISSING.push("SUPABASE_SERVICE_KEY");
 if (!ADMIN_SECRET)          MISSING.push("ADMIN_SECRET");
-if (!SINGPAY_PORTEFEUILLE)  console.warn("⚠️  SINGPAY_PORTEFEUILLE non défini — paiements désactivés.");
+if (!PAYMENT_API_BASE)      console.warn("⚠️  PAYMENT_API_BASE non défini — paiements désactivés.");
+if (!GOOGLE_CLIENT_ID)      console.warn("⚠️  GOOGLE_CLIENT_ID non défini — vérification Google OAuth désactivée.");
 if (MISSING.length) {
   console.error(`❌  Variables d'environnement requises manquantes : ${MISSING.join(", ")}`);
   process.exit(1);
@@ -172,211 +201,96 @@ function adminAuth(req, res, next) {
   next();
 }
 
-//  SingPay — couche d'abstraction
-async function initSingPayPayment({
-  amount,
-  reference,
-  clientMsisdn,
-  portefeuille,
-  disbursement,
-  isTransfer = false,
-  mavianceServiceNumber = null,
-  network = null  // "airtel" | "moov" | null (auto-détecté si null)
-}) {
-  if (!amount || amount <= 0)  throw new Error("Montant invalide.");
-  if (!reference)              throw new Error("Référence manquante.");
-  if (!clientMsisdn)           throw new Error("Numéro client requis.");
-  if (!portefeuille)           throw new Error("Wallet ID SingPay (SINGPAY_PORTEFEUILLE) non configuré.");
-
-  let endpoint;
-  let body;
-
-  if (mavianceServiceNumber) {
-    // Paiement Maviance
-    endpoint = `${SINGPAY_BASE_URL}/maviance/paiement`;
-    body = {
-      amount,
-      reference,
-      client_msisdn:        String(clientMsisdn).replace(/\s/g, ""),
-      portefeuille,
-      mavianceServiceNumber,
-      isTransfer
-    };
-    if (disbursement) body.disbursement = disbursement;
-  } else {
-    // Détection Airtel / Moov
-    const resolvedNetwork = network || detectNetwork(clientMsisdn);
-
-    if (resolvedNetwork === "airtel") {
-      endpoint = `${SINGPAY_BASE_URL}/74/paiement`;
-    } else if (resolvedNetwork === "moov") {
-      endpoint = `${SINGPAY_BASE_URL}/62/paiement`;
-    } else {
-      throw new Error(
-        "Réseau mobile non reconnu. Précisez 'airtel' ou 'moov' dans le champ network."
-      );
-    }
-
-    body = {
-      amount,
-      reference,
-      client_msisdn: String(clientMsisdn).replace(/\s/g, ""),
-      portefeuille,
-      isTransfer
-    };
-    if (disbursement) body.disbursement = disbursement;
-  }
-
-  const response = await axios.post(endpoint, body, {
-    headers: { "Content-Type": "application/json" },
-    timeout: 25000
-  });
-
-  const data = response.data;
-
-  // SingPay retourne { transaction, status }
-  if (!data || !data.transaction) {
-    throw new Error(
-      `SingPay a refusé la demande : ${data?.status?.message || JSON.stringify(data)}`
-    );
-  }
-
-  return {
-    singpayTransactionId: data.transaction.id || data.transaction._id,
-    reference:            data.transaction.reference,
-    status:               data.transaction.status || "Start",
-    rawResponse:          data
-  };
-}
-
 /**
- * Vérifie le statut d'une transaction SingPay via son ID.
+ * Vérifie un jeton d'identité Google (ID token) via le point de contrôle
+ * public de Google, puis retourne les informations du profil.
  */
-async function verifySingPayTransaction(singpayTransactionId) {
+async function verifyGoogleIdToken(idToken) {
+  if (!idToken) throw new Error("Jeton Google manquant.");
+
   const response = await axios.get(
-    `${SINGPAY_BASE_URL}/transaction/api/status/${singpayTransactionId}`,
-    { timeout: 15000 }
+    "https://oauth2.googleapis.com/tokeninfo",
+    { params: { id_token: idToken }, timeout: 15000 }
   );
 
-  const data = response.data;
-  if (!data || !data.transaction) {
-    throw new Error(`Vérification SingPay échouée : ${JSON.stringify(data)}`);
+  const payload = response.data;
+  if (!payload || !payload.sub || !payload.email) {
+    throw new Error("Jeton Google invalide.");
   }
 
-  const tx     = data.transaction;
-  const status = tx.status;   // Start | Partenaire | Terminate | Disbursement | Refund
-  const result = tx.result;   // Success | PasswordError | BalanceError | TimeOutError | Error
-
-  let normalizedStatus;
-  if (status === "Terminate") {
-    normalizedStatus = result === "Success" ? "completed" : "failed";
-  } else if (status === "Start" || status === "Partenaire") {
-    normalizedStatus = "pending";
-  } else if (status === "Refund") {
-    normalizedStatus = "refunded";
-  } else {
-    normalizedStatus = "pending";
+  if (GOOGLE_CLIENT_ID && payload.aud !== GOOGLE_CLIENT_ID) {
+    throw new Error("Jeton Google destiné à une autre application.");
   }
 
   return {
-    status:               normalizedStatus,
-    rawStatus:            status,
-    rawResult:            result,
-    singpayTransactionId: tx.id || tx._id,
-    reference:            tx.reference,
-    montant:              tx.amount,
-    clientMsisdn:         tx.client_msisdn,
-    airtelMoneyId:        tx.airtel_money_id || null,
-    updatedAt:            tx.updated_at
+    googleId:       payload.sub,
+    email:          payload.email,
+    emailVerified:  payload.email_verified === "true" || payload.email_verified === true,
+    name:           payload.name || payload.email.split("@")[0],
+    pictureUrl:     payload.picture || null
   };
 }
 
+//  Fournisseur de paiement — couche d'abstraction
 /**
- * Vérifie une transaction par référence marchand.
+ * Initie un paiement auprès du service de paiement.
  */
-async function verifySingPayByReference(reference) {
-  const response = await axios.get(
-    `${SINGPAY_BASE_URL}/transaction/api/search/by-reference/${reference}`,
-    { timeout: 15000 }
-  );
+async function initiatePayment({ amount, phone, name, callbackUrl }) {
+  if (!amount || amount <= 0) throw new Error("Montant invalide.");
+  if (!name)                  throw new Error("Nom du client requis.");
+  if (!callbackUrl)           throw new Error("URL de rappel manquante.");
 
-  const tx = response.data;
-  if (!tx) throw new Error("Transaction introuvable par référence.");
-
-  const status = tx.status;
-  const result = tx.result;
-
-  const normalizedStatus =
-    (status === "Terminate" && result === "Success") ? "completed" :
-    (status === "Terminate")                         ? "failed"    :
-    (status === "Refund")                            ? "refunded"  : "pending";
-
-  return {
-    status:               normalizedStatus,
-    rawStatus:            status,
-    rawResult:            result,
-    singpayTransactionId: tx.id || tx._id,
-    reference:            tx.reference,
-    montant:              tx.amount,
-    clientMsisdn:         tx.client_msisdn
-  };
-}
-
-/**
- * Récupère le lien de paiement externe SingPay (pour navigateur web).
- */
-async function getSingPayExternalLink({
-  portefeuille,
-  reference,
-  redirectSuccess,
-  redirectError,
-  amount,
-  disbursement,
-  logoURL,
-  isTransfer = false
-}) {
-  const body = {
-    portefeuille, reference, amount,
-    redirect_success: redirectSuccess,
-    redirect_error:   redirectError,
-    isTransfer
-  };
-  if (disbursement) body.disbursement = disbursement;
-  if (logoURL)      body.logoURL      = logoURL;
-
-  const response = await axios.post(`${SINGPAY_BASE_URL}/ext`, body, {
-    headers: { "Content-Type": "application/json" },
-    timeout: 20000
-  });
-
-  const data = response.data;
-  if (!data || !data.link) {
-    throw new Error(`SingPay /ext : ${data?.status?.message || JSON.stringify(data)}`);
-  }
-  return { link: data.link, exp: data.exp };
-}
-
-async function singPayTransfer({ reference, disbursement, amount }) {
   const response = await axios.post(
-    `${SINGPAY_BASE_URL}/transfer`,
-    { reference, disbursement, amount },
-    { headers: { "Content-Type": "application/json" }, timeout: 20000 }
+    `${PAYMENT_API_BASE}/api/create-payment`,
+    { phone: phone || null, amount, name, callback_url: callbackUrl },
+    { headers: { "Content-Type": "application/json" }, timeout: 25000 }
   );
 
   const data = response.data;
-  if (!data) throw new Error("Réponse vide de SingPay Transfer.");
-  return data;
+  if (!data || data.success === false) {
+    throw new Error(data?.error || "Le service de paiement a refusé la demande.");
+  }
+
+  return {
+    reference:   data.reference || data.transaction_reference || data.id || null,
+    paymentUrl:  data.payment_url || data.link || data.url || null,
+    rawResponse: data
+  };
 }
 
 /**
- * Liste les transferts d'une transaction SingPay.
+ * Consulte le statut d'un paiement via sa référence.
  */
-async function listSingPayTransfers(reference) {
+async function checkPaymentStatus(reference) {
+  if (!reference) throw new Error("Référence manquante.");
   const response = await axios.get(
-    `${SINGPAY_BASE_URL}/transfer/transaction/${reference}`,
+    `${PAYMENT_API_BASE}/api/status/${encodeURIComponent(reference)}`,
     { timeout: 15000 }
   );
   return response.data;
+}
+
+/**
+ * Vérifie un paiement via sa référence.
+ */
+async function verifyPaymentByReference(reference) {
+  if (!reference) throw new Error("Référence manquante.");
+  const response = await axios.get(
+    `${PAYMENT_API_BASE}/api/verify/${encodeURIComponent(reference)}`,
+    { timeout: 15000 }
+  );
+  return response.data;
+}
+
+/**
+ * Normalise un statut brut renvoyé par le service de paiement ou reçu via
+ * notification, vers l'un de : completed | failed | pending.
+ */
+function normalizePaymentStatus(raw) {
+  const s = String(raw || "").toLowerCase();
+  if (["completed", "success", "successful", "paid", "confirmed", "terminate_success"].includes(s)) return "completed";
+  if (["failed", "error", "cancelled", "canceled", "declined", "timeout"].includes(s)) return "failed";
+  return "pending";
 }
 
 //  creditVotes — crédit des votes après paiement confirmé
@@ -427,13 +341,15 @@ async function creditVotes(paymentId) {
   return { success: true };
 }
 
- //Calcule et envoie les récompenses aux 3 premiers gagnants d'un concours
-async function distributeRewards(contestId, { sourceReference, dryRun = false } = {}) {
+ // Calcule les récompenses des 3 premiers gagnants d'un concours.
+ // L'envoi d'argent n'est jamais automatique : les gagnants doivent
+ // soumettre une demande de retrait, traitée manuellement par un admin.
+async function calculateContestRewards(contestId) {
   // 1. Récupération du concours
   const { data: contest, error: cErr } = await supabase
     .from("contests").select("*").eq("id", contestId).single();
   if (cErr || !contest) throw new Error("Concours introuvable.");
-  if (contest.statut !== "finished") throw new Error("Le concours doit être terminé pour distribuer les récompenses.");
+  if (contest.statut !== "finished") throw new Error("Le concours doit être terminé pour calculer les récompenses.");
 
   // 2. Revenus totaux du concours
   const { data: completedPayments } = await supabase
@@ -441,18 +357,18 @@ async function distributeRewards(contestId, { sourceReference, dryRun = false } 
     .eq("contest_id", contestId).eq("statut", "completed");
 
   const totalRevenue = (completedPayments || []).reduce((s, p) => s + p.montant, 0);
-  if (totalRevenue <= 0) throw new Error("Aucun revenu à distribuer.");
+  if (totalRevenue <= 0) throw new Error("Aucun revenu à répartir.");
 
   // 3. Classement des 3 premiers
   const { data: topCandidates } = await supabase
     .from("candidates")
-    .select("id, nom, pseudo, phone, wallet_disbursement, total_votes")
+    .select("id, nom, pseudo, phone, total_votes")
     .eq("contest_id", contestId).eq("statut", "validated")
     .order("total_votes", { ascending: false }).limit(3);
 
   if (!topCandidates || topCandidates.length === 0) throw new Error("Aucun candidat classé.");
 
-  // 4. Calcul des montants
+  // 4. Calcul des montants (le calcul reste identique, seul le versement change)
   const percentages = [
     parseFloat(contest.reward_1st || 50),
     parseFloat(contest.reward_2nd || 30),
@@ -465,72 +381,33 @@ async function distributeRewards(contestId, { sourceReference, dryRun = false } 
     nom:          candidate.nom,
     pseudo:       candidate.pseudo,
     phone:        candidate.phone,
-    wallet_disbursement: candidate.wallet_disbursement,
     percentage:   percentages[i] || 0,
     amount:       Math.floor((totalRevenue * (percentages[i] || 0)) / 100),
     total_votes:  candidate.total_votes
   }));
 
-  if (dryRun) {
-    return { dryRun: true, totalRevenue, rewards, contestId };
-  }
+  return { totalRevenue, rewards, contestId };
+}
 
-  // 5. Envoi des transferts SingPay
-  const results = [];
-  const refBase  = sourceReference || contestId;
+/**
+ * Montant maximum qu'un candidat peut demander en retrait pour un concours :
+ * le montant de sa récompense calculée, diminué de ce qui a déjà été
+ * demandé (statuts pending/approved/paid).
+ */
+async function getClaimableRewardAmount(contestId, candidateId) {
+  const { rewards } = await calculateContestRewards(contestId);
+  const reward = rewards.find(r => r.candidate_id === candidateId);
+  if (!reward) return 0;
 
-  for (const reward of rewards) {
-    if (!reward.wallet_disbursement) {
-      results.push({
-        ...reward, status: "skipped",
-        reason: "wallet_disbursement non renseigné pour ce candidat."
-      });
-      continue;
-    }
-    if (reward.amount <= 0) {
-      results.push({ ...reward, status: "skipped", reason: "Montant nul." });
-      continue;
-    }
+  const { data: existing } = await supabase
+    .from("withdrawal_requests")
+    .select("amount, statut")
+    .eq("contest_id", contestId)
+    .eq("candidate_id", candidateId)
+    .in("statut", ["pending", "approved", "paid"]);
 
-    try {
-      const transfer = await singPayTransfer({
-        reference:    refBase,
-        disbursement: reward.wallet_disbursement,
-        amount:       reward.amount
-      });
-
-      // Enregistrement en base
-      await supabase.from("reward_transfers").insert({
-        contest_id:          contestId,
-        candidate_id:        reward.candidate_id,
-        rank:                reward.rank,
-        amount:              reward.amount,
-        percentage:          reward.percentage,
-        wallet_disbursement: reward.wallet_disbursement,
-        singpay_reference:   transfer.reference || refBase,
-        is_finish:           transfer.isFinish  || false,
-        statut:              "sent",
-        raw_response:        transfer
-      });
-
-      results.push({ ...reward, status: "sent", transfer });
-    } catch (err) {
-      // Enregistre l'échec mais continue les autres transferts
-      await supabase.from("reward_transfers").insert({
-        contest_id:          contestId,
-        candidate_id:        reward.candidate_id,
-        rank:                reward.rank,
-        amount:              reward.amount,
-        percentage:          reward.percentage,
-        wallet_disbursement: reward.wallet_disbursement,
-        statut:              "failed",
-        error_message:       err.message
-      });
-      results.push({ ...reward, status: "failed", error: err.message });
-    }
-  }
-
-  return { totalRevenue, rewards: results, contestId };
+  const alreadyRequested = (existing || []).reduce((s, w) => s + w.amount, 0);
+  return Math.max(0, reward.amount - alreadyRequested);
 }
 
 //  Routes publiques
@@ -538,11 +415,11 @@ app.get("/api/health", async (_req, res) => {
   const { error: dbErr } = await supabase.from("contests").select("id").limit(1);
   return ok(res, {
     app:         "LlamaBuzz",
-    version:     "2.0.0",
+    version:     "1.0.0",
     timestamp:   new Date().toISOString(),
     environment: NODE_ENV,
     database:    dbErr ? "unreachable" : "ok",
-    payment:     "SingPay (Airtel Money + Moov Money)"
+    payment:     "Mobile Money"
   });
 });
 
@@ -783,7 +660,7 @@ app.post("/api/candidates/register", candidateLimiter, async (req, res) => {
   }
 });
 
-//  Paiement — initiation vote via SingPay
+//  Paiement — initiation d'un vote
 app.post("/api/votes/initiate", voteLimiter, async (req, res) => {
   try {
     const {
@@ -792,8 +669,7 @@ app.post("/api/votes/initiate", voteLimiter, async (req, res) => {
       voter_name,
       voter_phone,
       voter_email   = "",
-      network       = null,
-      maviance_service_number = null
+      network       = null
     } = req.body;
 
     const ip        = getClientIP(req);
@@ -835,19 +711,11 @@ app.post("/api/votes/initiate", voteLimiter, async (req, res) => {
     const prixUnitaire = contest.prix_vote || VOTE_PRICE_FCFA;
     const montantTotal = qty * prixUnitaire;
 
-    // Détection réseau automatique
-    const resolvedNetwork = network || (maviance_service_number ? "maviance" : detectNetwork(voter_phone));
-    const provider        = maviance_service_number ? "maviance"
-                          : resolvedNetwork === "airtel" ? "airtel_money"
-                          : resolvedNetwork === "moov"   ? "moov_money"
-                          : null;
-
-    if (!provider) {
-      return fail(res, "Réseau mobile non reconnu. Ajoutez le champ 'network' (airtel ou moov).");
-    }
-
-    // Référence marchande unique
-    const reference = `VOTE-${uuidv4().replace(/-/g, "").slice(0, 20).toUpperCase()}`;
+    // Détection réseau automatique (informatif uniquement)
+    const resolvedNetwork = network || detectNetwork(voter_phone) || "mobile_money";
+    const provider         = resolvedNetwork === "airtel" ? "airtel_money"
+                           : resolvedNetwork === "moov"   ? "moov_money"
+                           : "mobile_money";
 
     // Création du paiement en base (pending)
     const { data: payment, error: pErr } = await supabase.from("payments").insert({
@@ -860,57 +728,53 @@ app.post("/api/votes/initiate", voteLimiter, async (req, res) => {
       quantite_votes: qty,
       statut:        "pending",
       provider,
-      singpay_reference: reference,
       ip_address:    ip,
       user_agent:    userAgent
     }).select().single();
 
     if (pErr) return fail(res, pErr.message, 500);
 
-    // ── Appel SingPay
-    
-    let singpayResult;
+    // ── Appel du service de paiement
+    const callbackUrl = `${BASE_URL}/api/payments/webhook?payment_id=${payment.id}`;
+
+    let paymentResult;
     try {
-      singpayResult = await initSingPayPayment({
-        amount:               montantTotal,
-        reference,
-        clientMsisdn:         voter_phone,
-        portefeuille:         SINGPAY_PORTEFEUILLE,
-        disbursement:         SINGPAY_DISBURSEMENT,
-        isTransfer:           false,
-        mavianceServiceNumber: maviance_service_number,
-        network:              resolvedNetwork === "maviance" ? null : resolvedNetwork
+      paymentResult = await initiatePayment({
+        amount:      montantTotal,
+        phone:       voter_phone,
+        name:        voter_name,
+        callbackUrl
       });
-    } catch (spErr) {
+    } catch (payErr) {
       await supabase.from("payments").update({
         statut: "failed", updated_at: new Date().toISOString()
       }).eq("id", payment.id);
-      return fail(res, `Erreur SingPay : ${spErr.message}`, 502);
+      return fail(res, `Erreur lors de l'initiation du paiement : ${payErr.message}`, 502);
     }
 
-    // Sauvegarde de l'ID transaction SingPay
+    // Sauvegarde de la référence de paiement
     await supabase.from("payments").update({
-      singpay_transaction_id: singpayResult.singpayTransactionId,
-      singpay_raw_status:     singpayResult.status
+      payment_reference: paymentResult.reference,
+      payment_raw_status: "pending"
     }).eq("id", payment.id);
 
     return ok(res, {
-      payment_id:             payment.id,
-      singpay_transaction_id: singpayResult.singpayTransactionId,
-      singpay_reference:      reference,
+      payment_id:        payment.id,
+      payment_reference: paymentResult.reference,
+      payment_url:       paymentResult.paymentUrl,
       provider,
-      network:                resolvedNetwork,
-      montant:                montantTotal,
-      quantite:               qty,
-      statut:                 "pending",
-      message:                "✅ USSD Push envoyé. Validez le paiement sur votre téléphone."
+      network:           resolvedNetwork,
+      montant:           montantTotal,
+      quantite:          qty,
+      statut:            "pending",
+      message:           "✅ Paiement initié. Validez le paiement sur votre téléphone."
     }, 201);
   } catch (err) {
     return fail(res, err.message, 500);
   }
 });
 
-// Paiement externe
+// Paiement — variante navigateur (même fournisseur, réponse orientée redirection)
 app.post("/api/votes/initiate-web", voteLimiter, async (req, res) => {
   try {
     const {
@@ -918,8 +782,7 @@ app.post("/api/votes/initiate-web", voteLimiter, async (req, res) => {
       quantite    = 1,
       voter_name,
       voter_phone,
-      voter_email = "",
-      logo_url    = null
+      voter_email = ""
     } = req.body;
 
     const ip        = getClientIP(req);
@@ -953,7 +816,6 @@ app.post("/api/votes/initiate-web", voteLimiter, async (req, res) => {
     if (now > new Date(contest.date_fin))   return fail(res, "Le concours est terminé.");
 
     const montantTotal = qty * (contest.prix_vote || VOTE_PRICE_FCFA);
-    const reference    = `VOTE-${uuidv4().replace(/-/g, "").slice(0, 20).toUpperCase()}`;
 
     const { data: payment, error: pErr } = await supabase.from("payments").insert({
       candidate_id,
@@ -964,42 +826,39 @@ app.post("/api/votes/initiate-web", voteLimiter, async (req, res) => {
       montant:       montantTotal,
       quantite_votes: qty,
       statut:        "pending",
-      provider:      "singpay_web",
-      singpay_reference: reference,
+      provider:      "mobile_money_web",
       ip_address:    ip,
       user_agent:    userAgent
     }).select().single();
 
     if (pErr) return fail(res, pErr.message, 500);
 
-    let extLink;
+    const callbackUrl = `${BASE_URL}/api/payments/webhook?payment_id=${payment.id}`;
+
+    let paymentResult;
     try {
-      extLink = await getSingPayExternalLink({
-        portefeuille:    SINGPAY_PORTEFEUILLE,
-        reference,
-        redirectSuccess: `${BASE_URL}/api/payments/return/${payment.id}?status=success`,
-        redirectError:   `${BASE_URL}/api/payments/return/${payment.id}?status=error`,
-        amount:          montantTotal,
-        disbursement:    SINGPAY_DISBURSEMENT,
-        logoURL:         logo_url,
-        isTransfer:      false
+      paymentResult = await initiatePayment({
+        amount:      montantTotal,
+        phone:       voter_phone,
+        name:        voter_name,
+        callbackUrl
       });
-    } catch (spErr) {
+    } catch (payErr) {
       await supabase.from("payments").update({ statut: "failed", updated_at: new Date().toISOString() })
         .eq("id", payment.id);
-      return fail(res, `Erreur SingPay /ext : ${spErr.message}`, 502);
+      return fail(res, `Erreur lors de l'initiation du paiement : ${payErr.message}`, 502);
     }
 
     await supabase.from("payments").update({
-      singpay_raw_status: "Start",
-      singpay_link_exp:   extLink.exp
+      payment_reference:  paymentResult.reference,
+      payment_raw_status: "pending"
     }).eq("id", payment.id);
 
     return ok(res, {
       payment_id:        payment.id,
-      singpay_reference: reference,
-      payment_url:       extLink.link,
-      link_expiry:       extLink.exp,
+      payment_reference: paymentResult.reference,
+      payment_url:       paymentResult.paymentUrl
+        || `${BASE_URL}/api/payments/return/${payment.id}`,
       montant:           montantTotal,
       quantite:          qty
     }, 201);
@@ -1008,24 +867,33 @@ app.post("/api/votes/initiate-web", voteLimiter, async (req, res) => {
   }
 });
 
-// Webhook SingPay
-app.post("/api/payments/webhook/singpay", async (req, res) => {
+// Webhook de notification de paiement
+app.post("/api/payments/webhook", async (req, res) => {
   try {
-    const body = req.body;
+    const body = req.body || {};
 
-    // SingPay envoie la transaction mise à jour
-    const tx = body.transaction || body;
-    if (!tx || !tx.reference) {
-      return res.status(200).json({ received: true, ignored: true, reason: "no_transaction" });
+    // Le paiement peut être identifié soit via l'URL de rappel (payment_id),
+    // soit via la référence renvoyée à l'initiation.
+    const paymentIdFromQuery = req.query.payment_id;
+    const reference = body.reference || body.transaction_reference
+      || body?.transaction?.reference || null;
+
+    let payment = null;
+
+    if (paymentIdFromQuery) {
+      const { data } = await supabase.from("payments").select("*").eq("id", paymentIdFromQuery).maybeSingle();
+      payment = data;
+    }
+    if (!payment && reference) {
+      const { data } = await supabase.from("payments").select("*").eq("payment_reference", reference).maybeSingle();
+      payment = data;
     }
 
-    const reference = tx.reference;
-    const status    = tx.status;
-    const result    = tx.result;
-
-    // Retrouver le paiement via la référence marchande
+    if (!payment) {
+      return res.status(200).json({ received: true, ignored: true, reason: "payment_not_found" });
+    }
     const { data: payment } = await supabase
-      .from("payments").select("*").eq("singpay_reference", reference).maybeSingle();
+      .from("payments").select("*").eq("payment_reference", reference).maybeSingle();
 
     if (!payment) {
       return res.status(200).json({ received: true, ignored: true, reason: "payment_not_found" });
@@ -1035,36 +903,41 @@ app.post("/api/payments/webhook/singpay", async (req, res) => {
       return res.status(200).json({ received: true, ignored: true, reason: "already_completed" });
     }
 
-    // Mise à jour du statut SingPay brut
+    // Extraction souple du statut et du montant confirmé, quel que soit
+    // le nom exact des champs utilisés par la notification reçue.
+    const rawStatus = body.status || body.event || body?.transaction?.status
+      || (body.success === true || body.paid === true ? "completed" : null);
+    const normalizedStatus     = normalizePaymentStatus(rawStatus);
+    const confirmedAmount      = body.amount || body.montant || body?.transaction?.amount || payment.montant;
+    const providerTransactionId = body.transaction_id || body.id || body?.transaction?.id || null;
+
     await supabase.from("payments").update({
-      singpay_transaction_id: tx.id || tx._id || payment.singpay_transaction_id,
-      singpay_raw_status:     status,
-      singpay_raw_result:     result,
-      updated_at:             new Date().toISOString()
+      payment_reference:  payment.payment_reference || reference || null,
+      payment_raw_status: rawStatus || "pending",
+      updated_at:         new Date().toISOString()
     }).eq("id", payment.id);
 
-    if (status === "Terminate" && result === "Success") {
+    if (normalizedStatus === "completed") {
       await supabase.from("payments").update({
-        montant_confirme:  tx.amount  || payment.montant,
-        airtel_money_id:   tx.airtel_money_id || null,
-        moyen_paiement:    payment.provider
+        montant_confirme:              confirmedAmount,
+        mobile_money_transaction_id:   providerTransactionId,
+        moyen_paiement:                payment.provider
       }).eq("id", payment.id);
 
       const creditResult = await creditVotes(payment.id);
       if (creditResult.error && !creditResult.alreadyProcessed) {
         console.error(`❌ creditVotes(${payment.id}) :`, creditResult.error);
       }
-
-    } else if (status === "Terminate" && result !== "Success") {
+    } else if (normalizedStatus === "failed") {
       await supabase.from("payments").update({
         statut:     "failed",
         updated_at: new Date().toISOString()
       }).eq("id", payment.id);
     }
 
-    return res.status(200).json({ received: true, reference, status, result });
+    return res.status(200).json({ received: true, payment_id: payment.id, status: normalizedStatus });
   } catch (err) {
-    console.error("🔴 Erreur webhook SingPay :", err.message);
+    console.error("🔴 Erreur webhook de paiement :", err.message);
     return res.status(200).json({ received: true, error: err.message });
   }
 });
@@ -1073,7 +946,6 @@ app.post("/api/payments/webhook/singpay", async (req, res) => {
 app.get("/api/payments/return/:paymentId", async (req, res) => {
   try {
     const { paymentId } = req.params;
-    const qStatus       = req.query.status;
 
     const { data: payment } = await supabase
       .from("payments").select("*, candidates(nom, slug, photo_url)")
@@ -1081,20 +953,19 @@ app.get("/api/payments/return/:paymentId", async (req, res) => {
     if (!payment) return fail(res, "Paiement introuvable.", 404);
 
     // Re-vérification si paiement encore en attente
-    if (payment.statut === "pending" && payment.singpay_transaction_id) {
+    if (payment.statut === "pending" && payment.payment_reference) {
       try {
-        const verification = await verifySingPayTransaction(payment.singpay_transaction_id);
+        const verification = await verifyPaymentByReference(payment.payment_reference);
+        const normalizedStatus = normalizePaymentStatus(verification?.status);
 
         await supabase.from("payments").update({
-          singpay_raw_status: verification.rawStatus,
-          singpay_raw_result: verification.rawResult,
-          airtel_money_id:    verification.airtelMoneyId || null,
-          montant_confirme:   verification.montant || payment.montant
+          payment_raw_status: verification?.status || payment.payment_raw_status,
+          montant_confirme:   verification?.amount || payment.montant
         }).eq("id", paymentId);
 
-        if (verification.status === "completed") {
+        if (normalizedStatus === "completed") {
           await creditVotes(paymentId);
-        } else if (verification.status === "failed") {
+        } else if (normalizedStatus === "failed") {
           await supabase.from("payments").update({
             statut: "failed", updated_at: new Date().toISOString()
           }).eq("id", paymentId);
@@ -1107,7 +978,7 @@ app.get("/api/payments/return/:paymentId", async (req, res) => {
     // Re-lecture après mise à jour
     const { data: updated } = await supabase
       .from("payments")
-      .select("statut, quantite_votes, montant, voter_email, voter_name, moyen_paiement, singpay_raw_result")
+      .select("statut, quantite_votes, montant, voter_email, voter_name, moyen_paiement, payment_raw_status")
       .eq("id", paymentId).single();
 
     const isCompleted = updated?.statut === "completed";
@@ -1122,7 +993,7 @@ app.get("/api/payments/return/:paymentId", async (req, res) => {
       message: isCompleted
         ? `✅ Merci ${updated?.voter_name} ! Vos ${updated?.quantite_votes} vote(s) ont bien été enregistrés.`
         : updated?.statut === "failed"
-          ? `❌ Le paiement a échoué (${updated?.singpay_raw_result || "raison inconnue"}).`
+          ? "❌ Le paiement a échoué."
           : "⏳ Paiement en cours de vérification, patientez quelques instants."
     });
   } catch (err) {
@@ -1135,7 +1006,7 @@ app.get("/api/payments/status/:paymentId", async (req, res) => {
   try {
     const { data, error } = await supabase
       .from("payments")
-      .select("id, statut, quantite_votes, montant, moyen_paiement, provider, created_at, updated_at, singpay_raw_status, singpay_raw_result")
+      .select("id, statut, quantite_votes, montant, moyen_paiement, provider, created_at, updated_at, payment_raw_status")
       .eq("id", req.params.paymentId).single();
 
     if (error || !data) return fail(res, "Paiement introuvable.", 404);
@@ -1148,20 +1019,17 @@ app.get("/api/payments/status/:paymentId", async (req, res) => {
 // Vérification manuelle d'un paiement
 app.post("/api/payments/verify", async (req, res) => {
   try {
-    const { payment_id, singpay_reference, singpay_transaction_id } = req.body;
-    if (!payment_id && !singpay_reference && !singpay_transaction_id) {
-      return fail(res, "payment_id, singpay_reference ou singpay_transaction_id requis.");
+    const { payment_id, payment_reference } = req.body;
+    if (!payment_id && !payment_reference) {
+      return fail(res, "payment_id ou payment_reference requis.");
     }
 
     let payment;
     if (payment_id) {
       const { data } = await supabase.from("payments").select("*").eq("id", payment_id).single();
       payment = data;
-    } else if (singpay_reference) {
-      const { data } = await supabase.from("payments").select("*").eq("singpay_reference", singpay_reference).single();
-      payment = data;
     } else {
-      const { data } = await supabase.from("payments").select("*").eq("singpay_transaction_id", singpay_transaction_id).single();
+      const { data } = await supabase.from("payments").select("*").eq("payment_reference", payment_reference).single();
       payment = data;
     }
 
@@ -1169,40 +1037,33 @@ app.post("/api/payments/verify", async (req, res) => {
     if (payment.statut === "completed") {
       return ok(res, { payment_id: payment.id, statut: "completed", alreadyProcessed: true });
     }
-
-    // Vérification via SingPay
-    let verification;
-    if (payment.singpay_transaction_id) {
-      verification = await verifySingPayTransaction(payment.singpay_transaction_id);
-    } else if (payment.singpay_reference) {
-      verification = await verifySingPayByReference(payment.singpay_reference);
-    } else {
-      return fail(res, "Aucun identifiant SingPay associé à ce paiement.");
+    if (!payment.payment_reference) {
+      return fail(res, "Aucune référence de paiement associée.");
     }
+
+    const verification = await verifyPaymentByReference(payment.payment_reference);
+    const normalizedStatus = normalizePaymentStatus(verification?.status);
 
     await supabase.from("payments").update({
-      singpay_raw_status: verification.rawStatus,
-      singpay_raw_result: verification.rawResult,
-      airtel_money_id:    verification.airtelMoneyId || null,
-      montant_confirme:   verification.montant || payment.montant
+      payment_raw_status: verification?.status || payment.payment_raw_status,
+      montant_confirme:   verification?.amount || payment.montant
     }).eq("id", payment.id);
 
-    if (verification.status === "completed") {
+    if (normalizedStatus === "completed") {
       const result = await creditVotes(payment.id);
-      return ok(res, { payment_id: payment.id, statut: "completed", result, verification });
+      return ok(res, { payment_id: payment.id, statut: "completed", result });
     }
 
-    if (verification.status === "failed") {
+    if (normalizedStatus === "failed") {
       await supabase.from("payments").update({
         statut: "failed", updated_at: new Date().toISOString()
       }).eq("id", payment.id);
     }
 
     return ok(res, {
-      payment_id:  payment.id,
-      statut:      verification.status,
-      rawStatus:   verification.rawStatus,
-      rawResult:   verification.rawResult
+      payment_id: payment.id,
+      statut:     normalizedStatus,
+      rawStatus:  verification?.status || null
     });
   } catch (err) {
     return fail(res, err.message, 500);
@@ -1266,12 +1127,146 @@ app.get("/api/contests/:id/rewards", async (req, res) => {
       amount:      Math.floor((totalRevenue * (percentages[i] || 0)) / 100)
     }));
 
-    // Transferts déjà effectués
-    const { data: transfers } = await supabase
-      .from("reward_transfers").select("rank, amount, statut, created_at")
-      .eq("contest_id", req.params.id).order("rank", { ascending: true });
+    // Demandes de retrait déjà soumises pour ce concours
+    const { data: withdrawals } = await supabase
+      .from("withdrawal_requests").select("candidate_id, amount, statut, created_at")
+      .eq("contest_id", req.params.id).order("created_at", { ascending: true });
 
-    return ok(res, { totalRevenue, rewards, transfers: transfers || [] });
+    return ok(res, { totalRevenue, rewards, withdrawals: withdrawals || [] });
+  } catch (err) {
+    return fail(res, err.message, 500);
+  }
+});
+
+//  Authentification — Google uniquement
+// Le frontend obtient un ID token via Google Identity Services, puis
+// l'envoie ici pour connexion ou inscription automatique.
+app.post("/api/auth/google", async (req, res) => {
+  try {
+    const { id_token } = req.body;
+    if (!id_token) return fail(res, "id_token requis.");
+
+    let profile;
+    try {
+      profile = await verifyGoogleIdToken(id_token);
+    } catch (verifyErr) {
+      return fail(res, `Authentification Google invalide : ${verifyErr.message}`, 401);
+    }
+
+    // Recherche d'un utilisateur existant par email
+    const { data: existingUser } = await supabase
+      .from("users").select("*").eq("email", profile.email).maybeSingle();
+
+    let user = existingUser;
+
+    if (!user) {
+      const { data: created, error: createErr } = await supabase
+        .from("users").insert({
+          nom:            profile.name,
+          email:          profile.email,
+          role:           "voter",
+          google_id:      profile.googleId,
+          avatar_url:     profile.pictureUrl
+        }).select().single();
+      if (createErr) return fail(res, createErr.message, 500);
+      user = created;
+    } else if (!existingUser.google_id) {
+      // Rattache le compte Google à un utilisateur déjà connu par email
+      const { data: updated } = await supabase
+        .from("users")
+        .update({ google_id: profile.googleId, avatar_url: profile.pictureUrl })
+        .eq("id", existingUser.id).select().single();
+      user = updated || existingUser;
+    }
+
+    return ok(res, {
+      user,
+      message: "Connexion Google réussie."
+    });
+  } catch (err) {
+    return fail(res, err.message, 500);
+  }
+});
+
+//  Demandes de retrait (gagnants)
+
+/** Soumettre une demande de retrait pour une récompense de concours */
+app.post("/api/withdrawals", async (req, res) => {
+  try {
+    const {
+      contest_id,
+      candidate_id,
+      amount,
+      full_name,
+      mobile_money_number,
+      mobile_money_network
+    } = req.body;
+
+    if (!contest_id)    return fail(res, "contest_id requis.");
+    if (!candidate_id)  return fail(res, "candidate_id requis.");
+    if (!amount || isNaN(amount) || Number(amount) <= 0) return fail(res, "amount invalide.");
+    if (!full_name || String(full_name).trim().length < 2) return fail(res, "full_name invalide.");
+    if (!mobile_money_number || !isValidPhone(mobile_money_number)) {
+      return fail(res, "mobile_money_number invalide.");
+    }
+    if (!["airtel", "moov"].includes(mobile_money_network)) {
+      return fail(res, "mobile_money_network invalide (airtel ou moov attendu).");
+    }
+
+    const { data: candidate } = await supabase
+      .from("candidates").select("id, contest_id, statut").eq("id", candidate_id).single();
+    if (!candidate || candidate.contest_id !== contest_id) {
+      return fail(res, "Candidat introuvable pour ce concours.", 404);
+    }
+
+    let claimable;
+    try {
+      claimable = await getClaimableRewardAmount(contest_id, candidate_id);
+    } catch (calcErr) {
+      return fail(res, calcErr.message);
+    }
+
+    if (Number(amount) > claimable) {
+      return fail(res, `Montant demandé supérieur au solde disponible (${claimable} FCFA).`);
+    }
+
+    const { data, error } = await supabase.from("withdrawal_requests").insert({
+      contest_id,
+      candidate_id,
+      amount: Number(amount),
+      full_name: String(full_name).trim(),
+      mobile_money_number,
+      mobile_money_network,
+      statut: "pending"
+    }).select().single();
+
+    if (error) return fail(res, error.message, 500);
+    return ok(res, {
+      withdrawal: data,
+      message: "Demande de retrait envoyée. Elle sera traitée par un administrateur."
+    }, 201);
+  } catch (err) {
+    return fail(res, err.message, 500);
+  }
+});
+
+/** Consulter ses propres demandes de retrait */
+app.get("/api/withdrawals", async (req, res) => {
+  try {
+    const { candidate_id, contest_id } = req.query;
+    if (!candidate_id) return fail(res, "candidate_id requis.");
+
+    let query = supabase
+      .from("withdrawal_requests")
+      .select("id, contest_id, amount, statut, created_at, paid_at")
+      .eq("candidate_id", candidate_id)
+      .order("created_at", { ascending: false });
+
+    if (contest_id) query = query.eq("contest_id", contest_id);
+
+    const { data, error } = await query;
+    if (error) return fail(res, error.message, 500);
+    return ok(res, { withdrawals: data });
   } catch (err) {
     return fail(res, err.message, 500);
   }
@@ -1442,7 +1437,7 @@ adminRouter.get("/candidates", async (req, res) => {
 
 adminRouter.post("/candidates", async (req, res) => {
   try {
-    const { nom, pseudo, contest_id, phone, email, photo_url, bio, reseaux, wallet_disbursement } = req.body;
+    const { nom, pseudo, contest_id, phone, email, photo_url, bio, reseaux } = req.body;
     if (!nom || !contest_id) return fail(res, "nom et contest_id sont requis.");
 
     let slug = slugify(pseudo || nom);
@@ -1454,8 +1449,7 @@ adminRouter.post("/candidates", async (req, res) => {
       nom, pseudo, contest_id, slug,
       phone: phone || null, email: email || null,
       photo_url: photo_url || null, bio: bio || null,
-      reseaux: reseaux || {},
-      wallet_disbursement: wallet_disbursement || null
+      reseaux: reseaux || {}
     }).select().single();
 
     if (error) return fail(res, error.message, 500);
@@ -1467,7 +1461,7 @@ adminRouter.post("/candidates", async (req, res) => {
 
 adminRouter.patch("/candidates/:id", async (req, res) => {
   try {
-    const allowed = ["nom", "pseudo", "phone", "email", "photo_url", "bio", "reseaux", "statut", "wallet_disbursement"];
+    const allowed = ["nom", "pseudo", "phone", "email", "photo_url", "bio", "reseaux", "statut"];
     const updates = {};
     allowed.forEach(k => { if (req.body[k] !== undefined) updates[k] = req.body[k]; });
 
@@ -1548,21 +1542,6 @@ adminRouter.delete("/candidates/:id", async (req, res) => {
   }
 });
 
-// Définir le wallet_disbursement d'un gagnant
-adminRouter.patch("/candidates/:id/wallet", async (req, res) => {
-  try {
-    const { wallet_disbursement } = req.body;
-    if (!wallet_disbursement) return fail(res, "wallet_disbursement requis (ID distribution SingPay).");
-
-    const { data, error } = await supabase.from("candidates")
-      .update({ wallet_disbursement }).eq("id", req.params.id).select().single();
-    if (error) return fail(res, error.message, 500);
-    return ok(res, { candidate: data, message: "Wallet de distribution mis à jour." });
-  } catch (err) {
-    return fail(res, err.message, 500);
-  }
-});
-
 // Votes & Paiements
 adminRouter.get("/votes", async (req, res) => {
   try {
@@ -1612,193 +1591,127 @@ adminRouter.post("/payments/:id/force-verify", async (req, res) => {
     const { data: payment } = await supabase.from("payments").select("*").eq("id", req.params.id).single();
     if (!payment) return fail(res, "Paiement introuvable.", 404);
     if (payment.statut === "completed") return ok(res, { alreadyProcessed: true });
+    if (!payment.payment_reference) return fail(res, "Aucune référence de paiement associée.");
 
-    let verification;
-    if (payment.singpay_transaction_id) {
-      verification = await verifySingPayTransaction(payment.singpay_transaction_id);
-    } else if (payment.singpay_reference) {
-      verification = await verifySingPayByReference(payment.singpay_reference);
-    } else {
-      return fail(res, "Aucun identifiant SingPay pour ce paiement.");
-    }
+    const verification = await verifyPaymentByReference(payment.payment_reference);
+    const normalizedStatus = normalizePaymentStatus(verification?.status);
 
     await supabase.from("payments").update({
-      singpay_raw_status: verification.rawStatus,
-      singpay_raw_result: verification.rawResult,
-      montant_confirme:   verification.montant || payment.montant,
-      airtel_money_id:    verification.airtelMoneyId || null
+      payment_raw_status: verification?.status || payment.payment_raw_status,
+      montant_confirme:   verification?.amount || payment.montant
     }).eq("id", payment.id);
 
-    if (verification.status === "completed") {
+    if (normalizedStatus === "completed") {
       const result = await creditVotes(payment.id);
       return ok(res, { status: "completed", result });
     }
 
-    if (verification.status === "failed") {
+    if (normalizedStatus === "failed") {
       await supabase.from("payments").update({ statut: "failed", updated_at: new Date().toISOString() })
         .eq("id", payment.id);
     }
 
-    return ok(res, { status: verification.status, rawStatus: verification.rawStatus, rawResult: verification.rawResult });
+    return ok(res, { status: normalizedStatus, rawStatus: verification?.status || null });
   } catch (err) {
     return fail(res, err.message, 500);
   }
 });
 
-//  Récompenses (admin)
+//  Récompenses (admin) — calcul uniquement, aucun envoi automatique
 
-/** Simulation — calcule les montants sans envoyer */
+/** Calcule les montants de récompense des 3 premiers d'un concours terminé */
 adminRouter.get("/rewards/:contestId/preview", async (req, res) => {
   try {
-    const result = await distributeRewards(req.params.contestId, { dryRun: true });
+    const result = await calculateContestRewards(req.params.contestId);
     return ok(res, result);
   } catch (err) {
     return fail(res, err.message, 400);
   }
 });
 
-/** Déclenche l'envoi réel des récompenses via SingPay Transfer */
-adminRouter.post("/rewards/:contestId/distribute", async (req, res) => {
+//  Demandes de retrait (admin)
+
+/** Liste des demandes de retrait, avec recherche et filtres */
+adminRouter.get("/withdrawals", async (req, res) => {
   try {
-    const { source_reference } = req.body;
+    const { statut, contest_id, search, page, limit } = req.query;
+    const { offset, limit: lim, page: pg } = paginate(page, limit);
 
-    // Vérification que le concours est bien terminé
-    const { data: contest } = await supabase.from("contests").select("statut").eq("id", req.params.contestId).single();
-    if (!contest) return fail(res, "Concours introuvable.", 404);
-    if (contest.statut !== "finished") {
-      return fail(res, "Le concours doit être au statut 'finished' pour distribuer les récompenses.");
-    }
+    let query = supabase
+      .from("withdrawal_requests")
+      .select("*, candidates(nom, pseudo, photo_url, phone)", { count: "exact" })
+      .order("created_at", { ascending: false }).range(offset, offset + lim - 1);
 
-    // Vérifier qu'un transfert n'a pas déjà été fait
-    const { count: existingTransfers } = await supabase
-      .from("reward_transfers").select("*", { count: "exact", head: true })
-      .eq("contest_id", req.params.contestId).eq("statut", "sent");
+    if (statut)     query = query.eq("statut", statut);
+    if (contest_id) query = query.eq("contest_id", contest_id);
+    if (search)     query = query.or(`full_name.ilike.%${search}%,mobile_money_number.ilike.%${search}%`);
 
-    if (existingTransfers > 0) {
-      return fail(res, `${existingTransfers} transfert(s) déjà effectué(s) pour ce concours. Utilisez /rewards/${req.params.contestId}/transfers pour les consulter.`);
-    }
-
-    const result = await distributeRewards(req.params.contestId, { sourceReference: source_reference });
-    return ok(res, {
-      message: "Distribution des récompenses effectuée.",
-      ...result
-    });
+    const { data, error, count } = await query;
+    if (error) return fail(res, error.message, 500);
+    return ok(res, { withdrawals: data, total: count, page: pg, limit: lim });
   } catch (err) {
     return fail(res, err.message, 500);
   }
 });
 
-/** Liste les transferts de récompenses d'un concours */
-adminRouter.get("/rewards/:contestId/transfers", async (req, res) => {
+/** Détail d'une demande de retrait */
+adminRouter.get("/withdrawals/:id", async (req, res) => {
   try {
     const { data, error } = await supabase
-      .from("reward_transfers")
-      .select("*, candidates(nom, pseudo, photo_url, phone)")
-      .eq("contest_id", req.params.contestId)
-      .order("rank", { ascending: true });
+      .from("withdrawal_requests")
+      .select("*, candidates(nom, pseudo, photo_url, phone), contests(titre)")
+      .eq("id", req.params.id).single();
+    if (error || !data) return fail(res, "Demande introuvable.", 404);
+    return ok(res, { withdrawal: data });
+  } catch (err) {
+    return fail(res, err.message, 500);
+  }
+});
+
+/** Approuver ou refuser une demande de retrait */
+adminRouter.patch("/withdrawals/:id", async (req, res) => {
+  try {
+    const { statut, admin_note } = req.body;
+    if (!["approved", "rejected"].includes(statut)) {
+      return fail(res, "statut invalide (approved ou rejected attendu).");
+    }
+
+    const { data: current } = await supabase
+      .from("withdrawal_requests").select("statut").eq("id", req.params.id).single();
+    if (!current) return fail(res, "Demande introuvable.", 404);
+    if (current.statut !== "pending") {
+      return fail(res, `Cette demande est déjà au statut '${current.statut}'.`);
+    }
+
+    const updates = { statut, updated_at: new Date().toISOString() };
+    if (admin_note !== undefined) updates.admin_note = admin_note;
+
+    const { data, error } = await supabase
+      .from("withdrawal_requests").update(updates).eq("id", req.params.id).select().single();
+    if (error) return fail(res, error.message, 500);
+    return ok(res, { withdrawal: data });
+  } catch (err) {
+    return fail(res, err.message, 500);
+  }
+});
+
+/** Marquer une demande de retrait comme payée (paiement effectué manuellement) */
+adminRouter.post("/withdrawals/:id/mark-paid", async (req, res) => {
+  try {
+    const { data: current } = await supabase
+      .from("withdrawal_requests").select("statut").eq("id", req.params.id).single();
+    if (!current) return fail(res, "Demande introuvable.", 404);
+    if (current.statut !== "approved") {
+      return fail(res, "Seule une demande approuvée peut être marquée comme payée.");
+    }
+
+    const { data, error } = await supabase
+      .from("withdrawal_requests")
+      .update({ statut: "paid", paid_at: new Date().toISOString(), updated_at: new Date().toISOString() })
+      .eq("id", req.params.id).select().single();
 
     if (error) return fail(res, error.message, 500);
-    return ok(res, { transfers: data });
-  } catch (err) {
-    return fail(res, err.message, 500);
-  }
-});
-
-/** Re-tentative d'un transfert échoué */
-adminRouter.post("/rewards/transfers/:transferId/retry", async (req, res) => {
-  try {
-    const { data: transfer, error } = await supabase
-      .from("reward_transfers").select("*").eq("id", req.params.transferId).single();
-
-    if (error || !transfer) return fail(res, "Transfert introuvable.", 404);
-    if (transfer.statut === "sent" && transfer.is_finish) {
-      return ok(res, { message: "Transfert déjà finalisé.", transfer });
-    }
-
-    const singpayResult = await singPayTransfer({
-      reference:    transfer.singpay_reference,
-      disbursement: transfer.wallet_disbursement,
-      amount:       transfer.amount
-    });
-
-    await supabase.from("reward_transfers").update({
-      statut:       "sent",
-      is_finish:    singpayResult.isFinish || false,
-      raw_response: singpayResult,
-      error_message: null,
-      updated_at:   new Date().toISOString()
-    }).eq("id", req.params.transferId);
-
-    return ok(res, { message: "Ré-tentative de transfert effectuée.", transfer: singpayResult });
-  } catch (err) {
-    return fail(res, err.message, 500);
-  }
-});
-
-/** Statut d'un transfert SingPay (liste) */
-adminRouter.get("/rewards/transfers/:transferId/status", async (req, res) => {
-  try {
-    const { data: transfer } = await supabase
-      .from("reward_transfers").select("*").eq("id", req.params.transferId).single();
-    if (!transfer) return fail(res, "Transfert introuvable.", 404);
-
-    // Interrogation live SingPay
-    let singpayTransfers;
-    try {
-      singpayTransfers = await listSingPayTransfers(transfer.singpay_reference);
-    } catch (spErr) {
-      return ok(res, { transfer, singpay_error: spErr.message });
-    }
-
-    return ok(res, { transfer, singpay_transfers: singpayTransfers });
-  } catch (err) {
-    return fail(res, err.message, 500);
-  }
-});
-
-// Portefeuille SingPay (admin)
-
-/** Consulter le portefeuille SingPay */
-adminRouter.get("/singpay/portefeuille", async (_req, res) => {
-  try {
-    if (!SINGPAY_PORTEFEUILLE) return fail(res, "SINGPAY_PORTEFEUILLE non configuré.");
-    const response = await axios.get(
-      `${SINGPAY_BASE_URL}/portefeuille/api/${SINGPAY_PORTEFEUILLE}`,
-      { timeout: 15000 }
-    );
-    return ok(res, { portefeuille: response.data });
-  } catch (err) {
-    return fail(res, err.message, 500);
-  }
-});
-
-/** Mettre à jour la callbackURL du portefeuille SingPay */
-adminRouter.put("/singpay/portefeuille/callback", async (req, res) => {
-  try {
-    const { callbackURL } = req.body;
-    if (!callbackURL) return fail(res, "callbackURL requise.");
-    if (!SINGPAY_PORTEFEUILLE) return fail(res, "SINGPAY_PORTEFEUILLE non configuré.");
-
-    const response = await axios.put(
-      `${SINGPAY_BASE_URL}/portefeuille/api/${SINGPAY_PORTEFEUILLE}`,
-      { callbackURL },
-      { headers: { "Content-Type": "application/json" }, timeout: 15000 }
-    );
-    return ok(res, { result: response.data, message: "Callback URL mise à jour." });
-  } catch (err) {
-    return fail(res, err.message, 500);
-  }
-});
-
-/** Transactions du portefeuille SingPay */
-adminRouter.get("/singpay/transactions", async (_req, res) => {
-  try {
-    if (!SINGPAY_PORTEFEUILLE) return fail(res, "SINGPAY_PORTEFEUILLE non configuré.");
-    const response = await axios.get(
-      `${SINGPAY_BASE_URL}/transaction/api/search/by-portefeuille/${SINGPAY_PORTEFEUILLE}`,
-      { timeout: 15000 }
-    );
-    return ok(res, { transactions: response.data });
+    return ok(res, { withdrawal: data, message: "Demande marquée comme payée." });
   } catch (err) {
     return fail(res, err.message, 500);
   }
@@ -1921,7 +1834,7 @@ adminRouter.get("/stats/candidates", async (req, res) => {
 
     const { data: candidates, error } = await supabase
       .from("candidates")
-      .select("id, nom, pseudo, slug, photo_url, total_votes, statut, wallet_disbursement")
+      .select("id, nom, pseudo, slug, photo_url, total_votes, statut")
       .eq("contest_id", contest_id).eq("statut", "validated")
       .order("total_votes", { ascending: false });
 
@@ -1938,13 +1851,13 @@ adminRouter.get("/stats/candidates", async (req, res) => {
       revenueMap[p.candidate_id] = (revenueMap[p.candidate_id] || 0) + p.montant;
     });
 
-    // Récupération des transferts de récompenses
-    const { data: rewardTransfers } = await supabase
-      .from("reward_transfers").select("candidate_id, amount, statut, rank")
+    // Récupération des demandes de retrait
+    const { data: withdrawalRequests } = await supabase
+      .from("withdrawal_requests").select("candidate_id, amount, statut")
       .eq("contest_id", contest_id);
 
     const rewardMap = {};
-    (rewardTransfers || []).forEach(t => { rewardMap[t.candidate_id] = t; });
+    (withdrawalRequests || []).forEach(w => { rewardMap[w.candidate_id] = w; });
 
     return ok(res, {
       candidates: (candidates || []).map((c, i) => ({
@@ -1952,7 +1865,7 @@ adminRouter.get("/stats/candidates", async (req, res) => {
         position:   i + 1,
         percentage: totalVotes > 0 ? ((c.total_votes / totalVotes) * 100).toFixed(2) : "0.00",
         revenue:    revenueMap[c.id] || 0,
-        reward:     rewardMap[c.id] || null
+        withdrawal: rewardMap[c.id] || null
       })),
       totalVotes
     });
@@ -2084,7 +1997,7 @@ adminRouter.post("/maintenance/recalculate-votes", async (req, res) => {
   }
 });
 
-/** Sweep des paiements pending expirés — re-vérification via SingPay */
+/** Sweep des paiements pending expirés — re-vérification auprès du fournisseur de paiement */
 adminRouter.post("/maintenance/sweep-pending-payments", async (req, res) => {
   try {
     const { older_than_minutes = 30 } = req.body;
@@ -2092,34 +2005,28 @@ adminRouter.post("/maintenance/sweep-pending-payments", async (req, res) => {
 
     const { data: pending } = await supabase
       .from("payments")
-      .select("id, singpay_transaction_id, singpay_reference")
+      .select("id, payment_reference")
       .eq("statut", "pending").lt("created_at", cutoff)
-      .not("singpay_reference", "is", null).limit(50);
+      .not("payment_reference", "is", null).limit(50);
 
     let completed = 0, failed = 0, skipped = 0;
 
     for (const p of (pending || [])) {
       try {
-        let verification;
-        if (p.singpay_transaction_id) {
-          verification = await verifySingPayTransaction(p.singpay_transaction_id);
-        } else {
-          verification = await verifySingPayByReference(p.singpay_reference);
-        }
+        const verification = await verifyPaymentByReference(p.payment_reference);
+        const normalizedStatus = normalizePaymentStatus(verification?.status);
 
-        if (verification.status === "completed") {
+        if (normalizedStatus === "completed") {
           await supabase.from("payments").update({
-            singpay_raw_status: verification.rawStatus,
-            singpay_raw_result: verification.rawResult,
-            montant_confirme:   verification.montant,
-            airtel_money_id:    verification.airtelMoneyId || null,
+            payment_raw_status: verification?.status,
+            montant_confirme:   verification?.amount,
             updated_at:         new Date().toISOString()
           }).eq("id", p.id);
           await creditVotes(p.id);
           completed++;
-        } else if (verification.status === "failed") {
+        } else if (normalizedStatus === "failed") {
           await supabase.from("payments").update({
-            statut: "failed", singpay_raw_result: verification.rawResult,
+            statut: "failed", payment_raw_status: verification?.status,
             updated_at: new Date().toISOString()
           }).eq("id", p.id);
           failed++;
